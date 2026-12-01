@@ -5,6 +5,7 @@ const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const {isDeepStrictEqual, parseArgs} = require('node:util');
 const {version: packageVersion} = require('../package.json');
+const {atomicWrite} = require('../src/vault.cjs');
 
 const root = path.join(__dirname, '..');
 const stableVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
@@ -21,9 +22,15 @@ function packageNames(version) {
 function changelogNotes(changelog, version) {
   if (!stableVersion.test(version)) throw new Error('发布版本应为 x.y.z。');
   const sections = [...changelog.matchAll(/^##[ \t]+([^\r\n]+)\r?$/gm)];
-  const versions = new Set([version, `v${version}`, `[${version}]`, `[v${version}]`]);
-  const matches = sections.flatMap((section, index) =>
-    versions.has(section[1].trim().split(/[ \t]+/)[0]) ? [index] : []);
+  const sectionVersions = sections.map(section => section[1].trim().split(/[ \t]+/)[0]
+    .replace(/^\[(.*)\]$/, '$1').replace(/^v/, ''));
+  const matches = sectionVersions.flatMap((heading, index) => heading === version ? [index] : []);
+  if (matches.length === 0) {
+    const headings = sectionVersions.filter(heading => stableVersion.test(heading));
+    if (headings.length === 1) {
+      throw new Error(`CHANGELOG.md 写的是 ${headings[0]}，package.json 的版本是 ${version}。请同步更新 package.json 和 package-lock.json 的版本。`);
+    }
+  }
   if (matches.length !== 1) throw new Error(`请在 CHANGELOG.md 中添加唯一的 ## ${version} 段落。`);
   const index = matches[0];
   const notes = changelog.slice(sections[index].index + sections[index][0].length, sections[index + 1]?.index).trim();
@@ -43,6 +50,29 @@ function githubSource(override) {
   return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)(.+?)(?:\.git)?$/i.exec(remote)?.[1];
 }
 
+function readPrevious(filename) {
+  try {
+    return JSON.parse(fs.readFileSync(filename, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    if (error instanceof SyntaxError) throw new Error(`${filename} 格式无效，请先修复文件以保留发布历史。`);
+    throw error;
+  }
+}
+
+function releaseHistory(previous, version) {
+  if (previous === undefined) return [];
+  const {history = [], ...latest} = previous ?? {};
+  if (!Array.isArray(history) || [latest, ...history].some(entry =>
+    typeof entry?.version !== 'string' || !stableVersion.test(entry.version) || typeof entry.log !== 'string')) {
+    throw new Error('publish/version.json 的版本历史格式无效。');
+  }
+  const records = new Map(history.map(entry => [entry.version, entry]));
+  if (latest.version !== version) records.set(latest.version, latest);
+  records.delete(version);
+  return [...records.values()];
+}
+
 function writeReleaseInfo({repository, directory, version = packageVersion, changelog, check = false}) {
   if (typeof repository !== 'string' || !githubRepository.test(repository) || /\/\.{1,2}$/.test(repository)) {
     throw new Error('请配置 GitHub origin，或用 --repo OWNER/REPO 指定发布仓库。');
@@ -51,21 +81,17 @@ function writeReleaseInfo({repository, directory, version = packageVersion, chan
   const tag = `v${version}`;
   const prefix = `https://github.com/${repository}/releases/download/${tag}`;
   const downloads = Object.fromEntries(Object.entries(packageNames(version)).map(([kind, name]) => [kind, `${prefix}/${name}`]));
-  const info = {version, tag, log, download_url: downloads.deb, downloads};
   const filename = path.join(directory, 'version.json');
+  const previous = readPrevious(filename);
+  const history = releaseHistory(previous, version);
+  const info = {version, tag, log, download_url: downloads.deb, downloads, history};
   if (check) {
-    let checkedIn;
-    try {
-      checkedIn = JSON.parse(fs.readFileSync(filename, 'utf8'));
-    } catch (error) {
-      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
-    }
-    if (!isDeepStrictEqual(checkedIn, info)) {
+    if (!isDeepStrictEqual(previous, info)) {
       throw new Error(`请运行 npm run release:info 并提交生成的版本文件（${filename}）。`);
     }
   } else {
     fs.mkdirSync(directory, {recursive: true});
-    fs.writeFileSync(filename, `${JSON.stringify(info, null, 2)}\n`);
+    atomicWrite(filename, `${JSON.stringify(info, null, 2)}\n`, 0o644);
   }
   return info;
 }

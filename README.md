@@ -107,6 +107,6 @@ npm pack --pack-destination dist
 
 ## 发布新版本
 
-1. 更新 `package.json` 和 `package-lock.json` 的版本，在 `CHANGELOG.md` 加入对应的 `## x.y.z` 段落。
-2. 执行 `npm run release:info`，把版本、更新日志和下载链接写到 `publish/version.json`。一起提交这些改动。
+1. 用 `npm version x.y.z --no-git-tag-version` 更新版本号。`CHANGELOG.md` 只写这一版的 `## x.y.z` 段落。
+2. 执行 `npm run release:info`，把本次版本、更新日志和下载链接写到 `publish/version.json`。上一版会自动归入 `history`。一起提交这些改动。
 3. 推送到 `main`。CI 查找当前版本的 `vX.Y.Z` 标签，尚未打标签的正式版本会用对应更新日志发布三个安装包。Release 的安装包摘要由 GitHub 生成。
