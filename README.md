@@ -8,7 +8,7 @@ Tailscale 客户端 ──原生 UDP──> UU TURN ──> Linux 转接 ──>
 
 ## 安装
 
-Debian 或 Ubuntu 需要 systemd、系统路径中的 Node.js 22+，以及已经登录的 Tailscale 1.104+。
+Debian 或 Ubuntu 需要 systemd、系统路径中的 Node.js 22+，以及已经登录的 Tailscale 1.105+。
 
 ```sh
 sudo apt install ./uu-tailscale-relay_....._all.deb

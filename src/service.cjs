@@ -7,6 +7,7 @@ const {readJson, validateConfig} = require('./config.cjs');
 const {peerSnapshot, permissionSummary, trackPermissionTiming} = require('./peers.cjs');
 const tailscale = require('./tailscale.cjs');
 const {credentials} = require('./uu.cjs');
+const {refreshVersion} = require('./uu-version.cjs');
 const turn = require('./turn.cjs');
 const {allocate, relayStats} = require('./relay.cjs');
 const {Vault, configFile, stateDir, atomicWrite} = require('./vault.cjs');
@@ -80,8 +81,7 @@ async function serve(config) {
   async function refreshSelection() {
     const next = resolveProvider(config.provider, vault);
     if (next.fingerprint !== current.fingerprint || !active) {
-      const renewed = await credentials(next.provider);
-      await switchAllocation(renewed);
+      const renewed = await credentials(next.provider, switchAllocation);
       current = next;
       vault.write('lease', {providerKey: current.fingerprint, lease: renewed});
       log('credentials-ready');
@@ -98,6 +98,7 @@ async function serve(config) {
   }
 
   async function tick() {
+    if (current.provider.type !== 'turn-file') void refreshVersion();
     if (dirty || Date.now() - readAt >= 60000) {
       dirty = false;
       try {
@@ -143,8 +144,7 @@ async function serve(config) {
       try {
         if (!active && lease && !shouldRenew) await switchAllocation(lease);
         else {
-          const renewed = await credentials(current.provider);
-          await switchAllocation(renewed);
+          const renewed = await credentials(current.provider, switchAllocation);
           vault.write('lease', {providerKey: current.fingerprint, lease: renewed});
           log('credentials-ready');
         }

@@ -5,6 +5,7 @@ const {resolveProvider} = require('./accounts.cjs');
 const {peerSnapshot, permissionSummary} = require('./peers.cjs');
 const tailscale = require('./tailscale.cjs');
 const uu = require('./uu.cjs');
+const {confirmVersion} = require('./uu-version.cjs');
 const turn = require('./turn.cjs');
 const relay = require('./relay.cjs');
 
@@ -36,6 +37,7 @@ async function probeRelay(config, provider, snapshot) {
   try {
     const permissions = permissionSummary(snapshot, allocation);
     const ok = permissions.activePermissions === permissions.requestedIPv4;
+    if (ok && lease.uuVersion && provider.type !== 'turn-file') confirmVersion(lease.uuVersion);
     return {ok, stage: ok ? 'complete' : 'permissions', turnAllocation: true, transport: allocation.transport,
       credentialMs, durationMs: elapsed(), permissionRequests: stats.permissionRequests,
       batchesAccepted: stats.batchesAccepted, ...permissions};

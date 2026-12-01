@@ -7,10 +7,10 @@ const {promisify} = require('node:util');
 const {setTimeout: sleep} = require('node:timers/promises');
 const WebSocket = require('ws');
 const {privateFile} = require('./config.cjs');
+const {refreshVersion, versionCache, confirmVersion} = require('./uu-version.cjs');
 
 const execute = promisify(execFile);
 const apiBase = 'https://api.nrd.nie.163.com';
-const version = '4.45.0.4318';
 
 class UuApiError extends Error {
   constructor(status, code) {
@@ -20,12 +20,18 @@ class UuApiError extends Error {
   }
 }
 
-async function api(controller, method, route, value, fetchImpl = fetch) {
+async function api(controller, method, route, value, fetchImpl = fetch, version) {
   const {identity, signingKey} = controller;
+  const mayRetry = !version && method === 'GET';
+  if (!version) {
+    const {published, working} = await refreshVersion();
+    version = published ?? working;
+  }
+  const buildStart = version.lastIndexOf('.');
   const body = value === undefined ? '' : JSON.stringify(value);
   const fields = {
-    'x-param-plat': '1', 'x-param-vn': identity.client_version || version,
-    'x-param-vc': String(identity.version_code || '4318'),
+    'x-param-plat': '1', 'x-param-vn': version,
+    'x-param-vc': version.slice(buildStart + 1),
     'x-param-pkgn': 'com.netease.gameviewer', 'x-param-chn': 'gwqd',
     'x-param-lang': 'zh-CN', 'x-param-cnt': 'CN', 'x-param-ts': String(Math.floor(Date.now() / 1000)),
   };
@@ -35,7 +41,7 @@ async function api(controller, method, route, value, fetchImpl = fetch) {
   const sorted = Object.keys(fields).sort().map(key => `${key}=${fields[key]}`).join('&');
   const signature = crypto.createHmac('sha256', signingKey).update(method + route + sorted + body).digest('hex');
   const headers = {...fields, 'x-param-sign': signature, 'Content-Type': 'application/json',
-    Accept: 'application/json', 'User-Agent': 'UURemote/4.45.0'};
+    Accept: 'application/json', 'User-Agent': 'UURemote/' + version.slice(0, buildStart)};
   if (identity.token) {
     headers.Authorization = 'Bearer ' + identity.token;
     if (identity.csrf) {
@@ -47,6 +53,11 @@ async function api(controller, method, route, value, fetchImpl = fetch) {
     method, body: body || undefined, redirect: 'error', signal: AbortSignal.timeout(12000),
     headers,
   });
+  if (!response.ok) {
+    const {published, working} = await refreshVersion(true);
+    const alternative = published && published !== version ? published : working;
+    if (mayRetry && alternative !== version) return api(controller, method, route, value, fetchImpl, alternative);
+  }
   let result;
   try { result = await response.json(); }
   catch { throw new Error('UU API 返回的数据格式无效。'); }
@@ -84,7 +95,7 @@ function signalUrl(endpoint) {
   return url;
 }
 
-function exchange(endpoint, token, target) {
+function exchange(endpoint, token, target, version) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(signalUrl(endpoint), {headers: {'X-NRD-AUTH': token}, handshakeTimeout: 8000, maxPayload: 1024 * 1024});
     const timer = setTimeout(() => finish(new Error('UU signaling timed out')), 14000);
@@ -150,11 +161,11 @@ function exchange(endpoint, token, target) {
   });
 }
 
-async function issue(config) {
+async function issue(config, version) {
   const {controller} = config;
   let device = config.targetDeviceId;
   if (!device) {
-    const devices = await api(controller, 'GET', '/api/v1/device/list');
+    const devices = await api(controller, 'GET', '/api/v1/device/list', undefined, fetch, version);
     const owned = devices.my_binded_devices || [];
     const matches = config.targetName
       ? [...owned, ...(devices.others_shared_devices || [])].filter(entry => Object.values(entry).includes(config.targetName))
@@ -165,9 +176,10 @@ async function issue(config) {
     device = matches[0].device_id;
   }
   if (device === controller.identity.device_id) throw new Error('UU host and controller must have separate device IDs');
-  const room = await api(controller, 'POST', '/api/v1/room/join/by_device/' + encodeURIComponent(device), {force_join: false});
+  const room = await api(controller, 'POST', '/api/v1/room/join/by_device/' + encodeURIComponent(device),
+    {force_join: false}, fetch, version);
   for (const endpoint of (room.signaling_list || []).slice(0, 3)) {
-    try { return {...await exchange(endpoint, room.token, device), tlsServerName: 'relay.nrd.nie.163.com'}; }
+    try { return {...await exchange(endpoint, room.token, device, version), tlsServerName: 'relay.nrd.nie.163.com'}; }
     catch { /* Try the next signaling endpoint from the authenticated API. */ }
   }
   throw new Error('No UU signaling endpoint issued TURN credentials');
@@ -197,24 +209,20 @@ function openNativeRoom(room) {
   });
 }
 
-async function credentials(config) {
-  if (config.type === 'turn-file') {
-    const lease = JSON.parse(privateFile(config.credentialFile));
-    return {...lease, issuedAt: new Date().toISOString()};
-  }
+async function acquireCredentials(config, version) {
   if (config.host) {
     if (config.host.identity.device_id === config.controller.identity.device_id) {
       throw new Error('UU host and controller must have separate device IDs');
     }
-    const room = await api(config.host, 'POST', '/api/v1/room/create', {});
+    const room = await api(config.host, 'POST', '/api/v1/room/create', {}, fetch, version);
     if (!room?.signaling_server || !room.token) throw new Error('UU did not return a host room');
     const close = await openNativeRoom(room);
     try {
       await sleep(1200);
-      return await issue({...config, targetDeviceId: config.host.identity.device_id});
+      return await issue({...config, targetDeviceId: config.host.identity.device_id}, version);
     } finally { close(); }
   }
-  if (!config.targetUnit) return issue(config);
+  if (!config.targetUnit) return issue(config, version);
   const options = {timeout: 20000};
   const state = await execute('/usr/bin/systemctl', ['show', config.targetUnit, '--property=ActiveState', '--value'], options);
   const alreadyRunning = ['active', 'activating', 'reloading'].includes(state.stdout.trim());
@@ -223,12 +231,37 @@ async function credentials(config) {
     let lastError;
     for (const delay of [1200, 2500, 5000]) {
       await sleep(delay);
-      try { return await issue(config); }
+      try { return await issue(config, version); }
       catch (error) { lastError = error; }
     }
     throw lastError;
   } finally {
     if (!alreadyRunning) await execute('/usr/bin/systemctl', ['stop', config.targetUnit], options);
+  }
+}
+
+async function credentials(config, accept) {
+  if (config.type === 'turn-file') {
+    const lease = {...JSON.parse(privateFile(config.credentialFile)), issuedAt: new Date().toISOString()};
+    if (accept) await accept(lease);
+    return lease;
+  }
+  async function attempt(version) {
+    const lease = {...await acquireCredentials(config, version), uuVersion: version};
+    if (accept) {
+      await accept(lease);
+      confirmVersion(version);
+    }
+    return lease;
+  }
+  const initial = await refreshVersion();
+  const version = initial.published ?? initial.working;
+  try { return await attempt(version); }
+  catch (error) {
+    const {published, working} = versionCache();
+    const alternative = published && published !== version ? published : working;
+    if (alternative === version) throw error;
+    return attempt(alternative);
   }
 }
 
