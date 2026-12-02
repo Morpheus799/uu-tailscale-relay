@@ -1,6 +1,6 @@
 {
   "name": "uu-tailscale-relay",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "Use NetEase UU's TURN transport as a Tailscale Peer Relay endpoint on Linux",
   "license": "Apache-2.0",

@@ -28,7 +28,7 @@ function changelogNotes(changelog, version) {
   if (matches.length === 0) {
     const headings = sectionVersions.filter(heading => stableVersion.test(heading));
     if (headings.length === 1) {
-      throw new Error(`CHANGELOG.md 写的是 ${headings[0]}，package.json 的版本是 ${version}。请同步更新 package.json 和 package-lock.json 的版本。`);
+      throw new Error(`CHANGELOG.md 写的是 ${headings[0]}，package.json 的版本是 ${version}。请先让这两个版本号一致。`);
     }
   }
   if (matches.length !== 1) throw new Error(`请在 CHANGELOG.md 中添加唯一的 ## ${version} 段落。`);
@@ -105,8 +105,24 @@ if (require.main === module) {
     }});
     const directory = path.resolve(values.output);
     const changelog = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
+    const lockfile = path.join(root, 'package-lock.json');
+    const lock = JSON.parse(fs.readFileSync(lockfile, 'utf8'));
+    const rootPackage = lock?.packages?.[''];
+    if (typeof lock?.version !== 'string' || typeof rootPackage?.version !== 'string') {
+      throw new Error('package-lock.json 缺少项目版本字段。');
+    }
+    const lockNeedsSync = lock.version !== packageVersion || rootPackage.version !== packageVersion;
+    if (values.check && lockNeedsSync) {
+      throw new Error('package-lock.json 的版本与 package.json 不一致，请运行 npm run release:info。');
+    }
     const info = writeReleaseInfo({repository: githubSource(values.repo), directory, changelog, check: values.check});
-    console.log(`${info.tag} 更新信息已${values.check ? '校验' : '生成'}，目录为 ${directory}。`);
+    if (lockNeedsSync) {
+      lock.version = packageVersion;
+      rootPackage.version = packageVersion;
+      atomicWrite(lockfile, `${JSON.stringify(lock, null, 2)}\n`, 0o644);
+    }
+    if (values.check) console.log(`${info.tag} 发布信息和锁文件版本校验通过。`);
+    else console.log(`${info.tag} 发布信息已生成，锁文件版本已同步。`);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

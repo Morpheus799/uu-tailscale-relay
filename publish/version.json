@@ -1,12 +1,12 @@
 {
-  "version": "1.0.1",
-  "tag": "v1.0.1",
-  "log": "- 支持自动从上游获取最新版本号",
-  "download_url": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.1/uu-tailscale-relay_1.0.1_all.deb",
+  "version": "1.0.2",
+  "tag": "v1.0.2",
+  "log": "- 修复了更新器无法正确更新的bug，**本次更新需要手动从github下载安装包，并直接执行覆盖安装。**",
+  "download_url": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.2/uu-tailscale-relay_1.0.2_all.deb",
   "downloads": {
-    "deb": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.1/uu-tailscale-relay_1.0.1_all.deb",
-    "tar": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.1/uu-tailscale-relay-v1.0.1-linux.tar.gz",
-    "npm": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.1/uu-tailscale-relay-1.0.1.tgz"
+    "deb": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.2/uu-tailscale-relay_1.0.2_all.deb",
+    "tar": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.2/uu-tailscale-relay-v1.0.2-linux.tar.gz",
+    "npm": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.2/uu-tailscale-relay-1.0.2.tgz"
   },
   "history": [
     {
@@ -18,6 +18,17 @@
         "deb": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.0/uu-tailscale-relay_1.0.0_all.deb",
         "tar": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.0/uu-tailscale-relay-v1.0.0-linux.tar.gz",
         "npm": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.0/uu-tailscale-relay-1.0.0.tgz"
+      }
+    },
+    {
+      "version": "1.0.1",
+      "tag": "v1.0.1",
+      "log": "- 支持自动从上游获取最新版本号",
+      "download_url": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.1/uu-tailscale-relay_1.0.1_all.deb",
+      "downloads": {
+        "deb": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.1/uu-tailscale-relay_1.0.1_all.deb",
+        "tar": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.1/uu-tailscale-relay-v1.0.1-linux.tar.gz",
+        "npm": "https://github.com/Morpheus799/uu-tailscale-relay/releases/download/v1.0.1/uu-tailscale-relay-1.0.1.tgz"
       }
     }
   ]
