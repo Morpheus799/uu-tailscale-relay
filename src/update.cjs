@@ -230,7 +230,7 @@ async function updateCommand({action, check, repo, cliPath, currentVersion, orig
     return;
   }
   const repository = configuredRepository(repo);
-  const kind = check ? undefined : await detectInstallation(cliPath, currentVersion);
+  const kind = check ? undefined : await detectInstallation(cliPath);
   if (kind === 'external') throw new Error('此安装由 npm 或其他外部方式管理。请用 update --check 检查，再用原方式升级。');
   if (action === 'enable') {
     enableTimer(repository);
@@ -252,25 +252,19 @@ async function updateCommand({action, check, repo, cliPath, currentVersion, orig
   console.log(`发现新版本 ${info.version}（当前 ${currentVersion}）`);
   const notes = info.log.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').trim();
   if (notes) console.log(notes);
-  if (check) return;
+  if (check) {
+    console.log(`手动更新下载页 https://github.com/${repository}/releases/tag/${info.tag}`);
+    return;
+  }
   const scratch = fs.mkdtempSync('/tmp/uurelay-update-');
   try {
     const candidate = await readAsset(repository, info.version, release, kind);
     const file = path.join(scratch, candidate.name);
     fs.writeFileSync(file, candidate.bytes, {mode: 0o600, flag: 'wx'});
-    let previousDeb;
-    if (kind === 'deb') {
-      try {
-        const previous = await readRelease(repository, currentVersion);
-        const rollback = await readAsset(repository, currentVersion, previous, 'deb');
-        previousDeb = path.join(scratch, rollback.name);
-        fs.writeFileSync(previousDeb, rollback.bytes, {mode: 0o600, flag: 'wx'});
-      } catch (error) {
-        if (error.httpStatus !== 404) throw error;
-      }
-    }
-    await installUpdate({kind, version: info.version, currentVersion, file, previousDeb});
-    console.log(`uurelay 已升级到 ${info.version}。`);
+    await installUpdate({kind, version: info.version, file});
+    console.log(`uurelay ${info.version} 已安装。`);
+    systemctl('--no-block', 'try-restart', 'uu-tailscale-relay.service');
+    console.log('正在运行的中转服务将由 systemd 重启。');
   } finally {
     fs.rmSync(scratch, {recursive: true, force: true});
   }
