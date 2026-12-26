@@ -6,6 +6,8 @@ const {setTimeout: sleep} = require('node:timers/promises');
 const {readJson, validateConfig} = require('./config.cjs');
 const {peerSnapshot, permissionSummary, trackPermissionTiming} = require('./peers.cjs');
 const tailscale = require('./tailscale.cjs');
+const {discovery} = require('./endpoint-discovery.cjs');
+const {monitor} = require('./stun-monitor.cjs');
 const {credentials} = require('./uu.cjs');
 const {refreshVersion} = require('./uu-version.cjs');
 const turn = require('./turn.cjs');
@@ -31,6 +33,9 @@ async function serve(config) {
   await tailscale.assertAvailable(config, stateDir);
   const vault = new Vault();
   vault.key().fill(0);
+  const stun = monitor(config, vault);
+  const endpoints = config.discoverPeerEndpoints ? discovery(config) : null;
+  let netmap;
   let current = resolveProvider(config.provider, vault);
   let lease;
   try {
@@ -87,7 +92,7 @@ async function serve(config) {
       log('credentials-ready');
     } else {
       const permissionErrors = stats.permissionErrors;
-      await active.update(snapshot.ips, true);
+      await active.update(snapshot.ips, true, snapshot.learnedOnly);
       permissionTiming.sample(active, snapshot.peers);
       if (stats.permissionErrors !== permissionErrors || !snapshot.ips.every(ip => active.isPermitted(ip))) {
         throw new Error('UU rejected some peer permissions');
@@ -102,12 +107,14 @@ async function serve(config) {
     if (dirty || Date.now() - readAt >= 60000) {
       dirty = false;
       try {
-        snapshot = peerSnapshot(await tailscale.netmap(config), config);
+        netmap = await tailscale.netmap(config);
+        endpoints?.updatePeers(netmap);
         readAt = Date.now();
-        permissionTiming.observe(snapshot.ips, readAt);
       } catch (error) { dirty = true; throw error; }
     }
     const now = Date.now();
+    snapshot = peerSnapshot(netmap, config, endpoints?.lookup);
+    permissionTiming.observe(snapshot.ips, now);
     if (retiring && now >= retiringUntil) {
       await retiring.close().catch(() => {});
       retiring = undefined;
@@ -119,7 +126,7 @@ async function serve(config) {
       active = undefined;
     }
     if (active) {
-      await active.update(snapshot.ips);
+      await active.update(snapshot.ips, false, snapshot.learnedOnly);
       permissionTiming.sample(active, snapshot.peers);
       if (now >= active.refreshAt) {
         try { active.scheduleRefresh(await turn.refresh(active.client.turn)); }
@@ -156,7 +163,8 @@ async function serve(config) {
         }
       }
     }
-    store('status.json', {ready: !!active, endpoint: active?.endpoint, transport: active?.transport,
+    void stun.check(lease, active?.endpoint);
+    store('status.json', {ready: !!active, endpoint: active?.endpoint, transport: active?.transport, stun: stun.status(),
       expiresAt: active && new Date(active.expiresAt).toISOString(), runningSlot: active ? current.selection : null,
       lastRefreshAt, refreshError, ...permissionSummary(snapshot, active), stats,
       timing: {lastAllocation, lastRecoveryMs, lastPermission: permissionTiming.sample(active, snapshot.peers)},
@@ -173,12 +181,21 @@ async function serve(config) {
   }
 
   const timer = setInterval(schedule, 15000);
+  let polling = false;
+  const pollTimer = endpoints && setInterval(async () => {
+    if (polling || stopped) return;
+    polling = true;
+    try { if (await endpoints.poll(active)) schedule(); }
+    catch { /* Older tailscaled versions may only support netmap. */ }
+    finally { polling = false; }
+  }, 1000);
   const stopWatch = tailscale.watch(config, () => { dirty = true; schedule(); });
   process.on('SIGHUP', () => { dirty = true; requestedRefresh++; schedule(); });
   const stop = async () => {
     if (stopped) return;
     stopped = true;
     clearInterval(timer);
+    clearInterval(pollTimer);
     stopWatch();
     await Promise.race([running, sleep(2500)]);
     try { await tailscale.withdraw(config, stateDir); }

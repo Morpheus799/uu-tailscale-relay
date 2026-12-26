@@ -8,7 +8,7 @@ const reserved = new net.BlockList();
 for (const [address, prefix] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
   ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24],
-  ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24],
+  ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24],
   ['224.0.0.0', 3],
 ]) reserved.addSubnet(address, prefix);
 
@@ -43,8 +43,10 @@ function validateConfig(raw) {
     tailscaleSocket: raw.tailscaleSocket ?? '/run/tailscale/tailscaled.sock',
     peers: raw.peers ?? [],
     extraIpv4: raw.extraIpv4 ?? [],
+    discoverPeerEndpoints: raw.discoverPeerEndpoints ?? true,
     provider: raw.provider,
   };
+  if (typeof config.discoverPeerEndpoints !== 'boolean') throw new Error('discoverPeerEndpoints 必须是布尔值。');
   for (const key of ['tailscaleBinary', 'tailscaleSocket']) {
     if (typeof config[key] !== 'string' || !path.isAbsolute(config[key])) throw new Error(`${key} 必须是绝对路径。`);
   }

@@ -25,18 +25,35 @@ function reportedIpv4(endpoints = []) {
   return new Set(endpoints.map(endpoint => endpoint.match(/^(\d+\.\d+\.\d+\.\d+):\d+$/)?.[1]).filter(publicIPv4));
 }
 
-function peerSnapshot(map, config) {
+function tailnetSuffix(map) {
   const self = map.SelfNode?.Name?.toLowerCase().replace(/\.$/, '');
   const suffix = self?.slice(self.indexOf('.') + 1);
   if (!suffix?.endsWith('.ts.net') || suffix === self) throw new Error('找不到本机登录的 Tailscale DNS 域。');
+  return suffix;
+}
+
+function eligiblePeers(map, config, suffix = tailnetSuffix(map)) {
   const allowed = new Set(config.peers.map(name => name.toLowerCase().replace(/\.$/, '')));
   const peers = [];
-  const ips = new Set();
   for (const peer of map.Peers || []) {
     const name = peer.Name?.toLowerCase().replace(/\.$/, '');
     if (!peer.Online || peer.Expired || peer.Sharer || !name?.endsWith('.' + suffix)) continue;
     const machine = name.slice(0, -(suffix.length + 1));
     if (allowed.size && !allowed.has(name) && !allowed.has(machine)) continue;
+    peers.push(peer);
+  }
+  return peers;
+}
+
+function peerSnapshot(map, config, discover = () => []) {
+  const peers = [];
+  const ips = new Set();
+  const suffix = tailnetSuffix(map);
+  const eligible = eligiblePeers(map, config, suffix);
+  let remaining = config.maxPeers;
+  for (const peer of eligible) {
+    const name = peerIdentity(peer.Name);
+    const machine = name.slice(0, -(suffix.length + 1));
     const reported = reportedIpv4(peer.Endpoints ?? []);
     const endpoints = new Set(reported);
     for (const entry of config.extraIpv4) {
@@ -44,24 +61,39 @@ function peerSnapshot(map, config) {
         for (const ip of entry.ips) endpoints.add(ip);
       }
     }
+    if (endpoints.size) remaining--;
     peers.push({name, ipv4: [...endpoints]});
     for (const ip of endpoints) ips.add(ip);
   }
-  if (peers.filter(peer => peer.ipv4.length).length > config.maxPeers) {
+  if (remaining < 0) {
     throw new Error('在线设备数超过 maxPeers，请指定 peers 列表或提高 maxPeers。');
   }
-  return {peers, ips: [...ips]};
+  // Reserve capacity for all netmap peers before considering discovered-only peers.
+  const learnedOnly = new Set();
+  for (const [i, peer] of peers.entries()) {
+    if (!peer.ipv4.length && !remaining) continue;
+    const extra = discover(eligible[i]).filter(ip => publicIPv4(ip) && !peer.ipv4.includes(ip)).slice(0, 2);
+    if (!extra.length) continue;
+    if (!peer.ipv4.length) remaining--;
+    peer.learned = extra;
+    peer.ipv4.push(...extra);
+    for (const ip of extra) {
+      if (!ips.has(ip)) learnedOnly.add(ip);
+      ips.add(ip);
+    }
+  }
+  return {peers, ips: [...ips], learnedOnly};
 }
 
 function permissionSummary(snapshot, allocation) {
   const permitted = new Set(snapshot.ips.filter(ip => allocation?.isPermitted(ip)));
-  const peers = snapshot.peers.map(({name, ipv4}) => {
+  const peers = snapshot.peers.map(({name, ipv4, learned}) => {
     const count = ipv4.filter(ip => permitted.has(ip)).length;
     let state = 'pending';
     if (!ipv4.length) state = 'no-public-ipv4';
     else if (count === ipv4.length) state = 'permitted';
     else if (count) state = 'partial';
-    return {name, candidates: ipv4.length, permitted: count, state};
+    return {name, candidates: ipv4.length, permitted: count, state, ...(learned && {learned})};
   });
   return {requestedIPv4: snapshot.ips.length, activePermissions: permitted.size, peers};
 }
@@ -93,4 +125,4 @@ function trackPermissionTiming() {
   };
 }
 
-module.exports = {findPeer, peerSnapshot, permissionSummary, reportedIpv4, trackPermissionTiming};
+module.exports = {eligiblePeers, findPeer, peerSnapshot, permissionSummary, reportedIpv4, trackPermissionTiming};

@@ -92,7 +92,7 @@ async function diagnose(config, vault, stateDir, {service, runtime, probe}) {
   report.relay = {state: active ? 'reported-active' : 'unavailable', ready: Boolean(active),
     endpoint: runtime?.endpoint, transport: runtime?.transport, expiresAt: runtime?.expiresAt, updatedAt: runtime?.updatedAt,
     lastRefreshAt: runtime?.lastRefreshAt, refreshError: runtime?.refreshError, stats: runtime?.stats,
-    timing: runtime?.timing, ...permissions};
+    timing: runtime?.timing, stun: runtime?.stun, ...permissions};
 
   const available = Boolean(selected && report.tailscale.state === 'ready');
   if (probe) {

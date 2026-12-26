@@ -28,14 +28,16 @@ class Allocation {
     this.refreshAt = Date.now() + Math.min(120000, lifetime * 500);
   }
 
-  async update(ips, force = false) {
+  async update(ips, force = false, learnedOnly) {
     const desired = new Set(ips);
     const now = Date.now();
     for (const [ip, permission] of this.permissions) {
       if (desired.has(ip)) delete permission.retireAt;
+      else if (this.learnedOnly?.has(ip)) this.permissions.delete(ip);
       else permission.retireAt ??= now + 45000;
       if (permission.expiresAt <= now || permission.retireAt && permission.retireAt <= now) this.permissions.delete(ip);
     }
+    this.learnedOnly = learnedOnly;
     const pending = ips.filter(ip => {
       const permission = this.permissions.get(ip);
       return force || ((!permission || permission.refreshAt <= now) && (this.retryAfter.get(ip) ?? 0) <= now);
@@ -83,6 +85,14 @@ class Allocation {
     try { mapping.socket.close(); } catch { /* Not bound yet. */ }
   }
 
+  // Only accept a session tied to a loopback socket owned by this allocation.
+  mappedIp(port) {
+    for (const {socket, ip} of this.mappings.values()) {
+      try { if (socket.address().port === port) return ip; }
+      catch { /* The first datagram has not bound the socket yet. */ }
+    }
+  }
+
   forward(packet, peer) {
     if (!this.isPermitted(peer[0]) || packet.length > 2048) return;
     const key = peer.join(':');
@@ -124,7 +134,7 @@ async function allocate(lease, config, snapshot, stats) {
       if (!publicIPv4(address) || !Number.isInteger(port) || port < 1 || port > 65535) {
         throw new Error('TURN did not allocate a usable public IPv4 endpoint');
       }
-      await allocation.update(snapshot.ips);
+      await allocation.update(snapshot.ips, false, snapshot.learnedOnly);
       if (snapshot.ips.length && !allocation.permissions.size) {
         deniedPermissions = true;
         throw new Error('TURN granted no peer permissions');

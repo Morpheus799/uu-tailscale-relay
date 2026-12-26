@@ -77,6 +77,35 @@ async function status(config = {}) {
   return JSON.parse(stdout);
 }
 
+function localRead(config, resource) {
+  return new Promise((resolve, reject) => {
+    const request = http.get({socketPath: config.tailscaleSocket, path: '/localapi/v0/' + resource,
+      headers: {Host: 'local-tailscaled.sock'}, signal: AbortSignal.timeout(2000)}, response => {
+      response.on('error', reject);
+      if (response.statusCode !== 200) {
+        response.resume();
+        reject(new Error('LocalAPI HTTP ' + response.statusCode));
+        return;
+      }
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => {
+        body += chunk;
+        if (body.length > 8 * 1024 * 1024) response.destroy(new Error('Oversized LocalAPI response'));
+      });
+      response.on('end', () => {
+        try { resolve(resource === 'metrics' ? body : JSON.parse(body)); }
+        catch { reject(new Error('Invalid LocalAPI response')); }
+      });
+    });
+    request.on('error', reject);
+  });
+}
+
+async function relaySessions(config) {
+  return (await cli(config, ['debug', 'peer-relay-sessions'])).stdout;
+}
+
 function routeArgs(target) {
   return ['ping', '--c=10', '--until-direct=false', '--timeout=2s', target];
 }
@@ -145,4 +174,5 @@ function watch(config, onChange) {
   return () => { stopped = true; clearTimeout(retry); request?.destroy(); };
 }
 
-module.exports = {netmap, status, assertAvailable, publish, withdraw, routeArgs, routeFromPing, checkClientRoute, watch};
+module.exports = {netmap, status, localRead, relaySessions, assertAvailable, publish, withdraw,
+  routeArgs, routeFromPing, checkClientRoute, watch};

@@ -31,6 +31,10 @@ function quickLines(report) {
   if (Number.isInteger(relay?.requestedIPv4)) {
     lines.push(`公网 IPv4 许可  ${relay.activePermissions ?? 0}/${relay.requestedIPv4}`);
   }
+  if (relay?.stun) {
+    const states = {healthy: '正常', confirming: '等待复测', unreachable: '全部探测失败，保留原策略', error: '更新失败，请检查授权或手动配置'};
+    lines.push(`自动 STUN  ${states[relay.stun.state] ?? '未知'}  ${relay.stun.endpoints?.join('、') ?? ''}`);
+  }
   if (relay?.lastRefreshAt) {
     lines.push(`最近刷新  ${dateTime(relay.lastRefreshAt)}，${relay.refreshError ? '失败' : '成功'}`);
   }
@@ -52,6 +56,7 @@ function formatDoctor(report) {
   for (const peer of report.relay.peers ?? []) {
     const coverage = Number.isInteger(peer.permitted) ? `（${peer.permitted}/${peer.candidates}）` : '';
     lines.push(`${peer.name}  ${peerStates[peer.state] ?? '已发现'}${coverage}`);
+    if (peer.learned?.length) lines.push(`  动态补充  ${peer.learned.join('、')}`);
   }
   const timing = report.relay.timing;
   if (Number.isFinite(timing?.lastPermission?.latencyMs)) lines.push(`最近 IP 许可耗时  ${timing.lastPermission.latencyMs} ms`);
@@ -72,7 +77,8 @@ function formatDoctorIp(report) {
   return [
     `设备  ${report.target}`,
     `Tailscale 上报的公网 IPv4  ${report.reportedIPv4.join('、') || '暂无'}`,
-    `在目标设备执行  ${report.probeOnTarget}`,
+    ...(report.learnedIPv4?.length ? [`动态补充  ${report.learnedIPv4.join('、')}`] : []),
+    report.probeOnTarget ? `在目标设备执行  ${report.probeOnTarget}` : '当前 tailnet 暂无 UU STUN 节点。',
     report.next,
   ].join('\n');
 }
@@ -101,7 +107,7 @@ function formatSlot(report) {
 
 function formatStun(report) {
   const status = report.changed ? '已配置' : '已存在';
-  return `UU STUN ${status}  ${report.stun}（区域 ${report.regionID}）`;
+  return `UU STUN ${status}  ${report.endpoints.join('、')}（区域 ${report.regionID}，自动维护${report.auto ? '开启' : '关闭'}）`;
 }
 
 function errorMessage(error) {

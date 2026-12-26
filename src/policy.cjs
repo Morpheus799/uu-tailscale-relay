@@ -130,13 +130,18 @@ function objectChild(parent, name) {
   return entries[0]?.children[1];
 }
 
-function stunNode(regionID, {host, port}) {
-  return {Name: `${regionID}uu`, RegionID: regionID, HostName: STUN_HOSTNAME,
+function stunNode(regionID, {host, port}, index) {
+  return {Name: `${regionID}uu${index || ''}`, RegionID: regionID, HostName: STUN_HOSTNAME,
     IPv4: host, IPv6: 'none', STUNPort: port, STUNOnly: true};
 }
 
-function prepareStunPolicy(source, endpoint) {
-  const target = parseStunEndpoint(endpoint);
+function prepareStunPolicy(source, endpoint, expected) {
+  const endpoints = Array.isArray(endpoint) ? endpoint : [endpoint];
+  if (!endpoints.length || endpoints.length > 3 || new Set(endpoints).size !== endpoints.length) {
+    throw new Error('请提供 1 至 3 个不同的 STUN 地址。');
+  }
+  const targets = endpoints.map(parseStunEndpoint);
+  const target = targets[0];
   const {tree} = parsePolicy(source);
   const derpMap = objectChild(tree, 'derpMap');
   const regions = objectChild(derpMap, 'Regions');
@@ -151,23 +156,31 @@ function prepareStunPolicy(source, endpoint) {
     throw new Error('900–999 范围内没有可用的 UU STUN 区域编号，已停止修改。');
   }
 
-  const node = stunNode(regionID, target);
-  const region = {RegionID: regionID, RegionCode: STUN_REGION_CODE, RegionName: STUN_REGION_NAME, Nodes: [node]};
+  const nodes = targets.map((item, i) => stunNode(regionID, item, i));
+  const region = {RegionID: regionID, RegionCode: STUN_REGION_CODE, RegionName: STUN_REGION_NAME, Nodes: nodes};
+  if (expected && (!entry || expected.regionID !== regionID)) throw new Error('UU STUN 区域已变更，请重新运行 setstun。');
   if (entry) {
     const valueNode = entry.children[1];
     const old = getNodeValue(valueNode);
-    const saved = old.Nodes?.[0];
     if (old.RegionID !== regionID || old.RegionName !== STUN_REGION_NAME || !Array.isArray(old.Nodes) ||
-        old.Nodes.length !== 1 || saved?.Name !== node.Name || saved.RegionID !== regionID ||
-        saved.HostName !== STUN_HOSTNAME || saved.STUNOnly !== true || saved.IPv6 !== 'none') {
+        !old.Nodes.length || old.Nodes.length > 3 || old.Nodes.some((saved, i) =>
+          saved?.Name !== stunNode(regionID, target, i).Name || saved.RegionID !== regionID ||
+          saved.HostName !== STUN_HOSTNAME || saved.STUNOnly !== true || saved.IPv6 !== 'none' ||
+          Object.keys(saved).some(k => !Object.hasOwn(nodes[0], k)))) {
       throw new Error('uu-stun 区域已被其他配置占用，已停止修改。');
     }
-    if (saved.IPv4 === target.host && saved.STUNPort === target.port) {
+    const current = old.Nodes.map(n => n.IPv4 + ':' + n.STUNPort);
+    if (current.join() === endpoints.join()) {
       return {changed: false, source, regionID, target};
     }
-    return {changed: true, source: source.slice(0, valueNode.offset) +
-      JSON.stringify({...old, Nodes: [{...saved, IPv4: target.host, STUNPort: target.port}]}) +
-      source.slice(valueNode.offset + valueNode.length), regionID, target};
+    if (expected && current.join() !== expected.endpoints.join()) {
+      throw new Error('UU STUN 节点已由其他操作修改，请重新运行 setstun。');
+    }
+    const lists = valueNode.children.filter(e => e.children[0].value.toLowerCase() === 'nodes');
+    if (lists.length !== 1) throw new Error('UU STUN 节点列表不唯一。');
+    const list = lists[0].children[1];
+    return {changed: true, source: source.slice(0, list.offset) + JSON.stringify(nodes) +
+      source.slice(list.offset + list.length), regionID, target};
   }
 
   const member = `"${regionID}": ${JSON.stringify(region)}`;
@@ -270,7 +283,7 @@ async function verifyPolicyAccess({token, tailnet, fetchImpl = globalThis.fetch}
   await response.body?.cancel().catch(() => {});
 }
 
-async function configurePolicy({token, tailnet = '-', fetchImpl = globalThis.fetch}, prepare) {
+async function configurePolicy({token, tailnet = '-', fetchImpl = globalThis.fetch, stillEnabled}, prepare) {
   const url = policyUrl(tailnet);
   const readHeaders = {accept: HUJSON, authorization: authorization(token)};
   const writeHeaders = {...readHeaders, 'content-type': HUJSON};
@@ -296,6 +309,7 @@ async function configurePolicy({token, tailnet = '-', fetchImpl = globalThis.fet
       }
     }
 
+    if (stillEnabled && !stillEnabled()) throw new Error('本机 STUN 配置已变化，取消自动更新。');
     const updateResponse = await request(fetchImpl, url, {...writeHeaders, 'if-match': revision}, 'POST', source, 'update');
     if (updateResponse.status === 412 || updateResponse.status === 409) {
       await updateResponse.body?.cancel().catch(() => {});
@@ -313,9 +327,8 @@ function configureSelfRelay({selfIp, ...options}) {
   return configurePolicy(options, source => preparePolicy(source, selfIp));
 }
 
-function configureStun({endpoint, ...options}) {
-  parseStunEndpoint(endpoint);
-  return configurePolicy(options, source => prepareStunPolicy(source, endpoint));
+function configureStun({endpoint, expected, ...options}) {
+  return configurePolicy(options, source => prepareStunPolicy(source, endpoint, expected));
 }
 
 module.exports = {configureSelfRelay, configureStun, grantPresent, localSelfRelayStatus, policyAccessToken,

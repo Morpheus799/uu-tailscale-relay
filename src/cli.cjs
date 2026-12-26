@@ -22,7 +22,7 @@ const {loginPair} = require('./slot-login.cjs');
 const {resolveSigningKey} = require('./signing.cjs');
 const {diagnose} = require('./diagnostics.cjs');
 const {findPeer, reportedIpv4} = require('./peers.cjs');
-const {DEFAULT_UU_STUN, parseStunEndpoint} = require('./stun.cjs');
+const {parseStunEndpoint, publishedStun, selectStun} = require('./stun.cjs');
 const {errorMessage, formatDoctor, formatDoctorIp, formatDoctorRoute, formatQuick, formatSlot, formatStun} = require('./format.cjs');
 const {updateCommand} = require('./update.cjs');
 
@@ -45,11 +45,11 @@ const help = `UU Tailscale 中转
   uurelay doctor [--quick | --probe] [--json]
   uurelay doctor ip HOST_OR_IP [--json]
   uurelay doctor --target NAME_OR_IP --endpoint IPV4:PORT [--json]
-  uurelay setstun [--stun IPV4:PORT] [--tailnet NAME] [--json]
+  uurelay setstun [--auto | --stun IPV4:PORT] [--tailnet NAME] [--json]
 
 槽位编号为 1–10。账号和服务操作请使用 sudo。
 在中转 Linux 上运行 doctor ip，可查看指定设备上报的公网 IPv4。
-若设备的 UU STUN 映射地址不同且 UU 连不上，运行 sudo uurelay setstun。`;
+setstun 默认只选点一次，--auto 开启整个 tailnet 的 STUN 自动维护，--stun 固定节点。`;
 
 function printReport(report, json, format) {
   console.log(json ? JSON.stringify(report, null, 2) : format(report));
@@ -384,20 +384,24 @@ async function doctorIp(args) {
   const config = raw ? validateConfig(raw) : {};
   const map = await tailscale.netmap(config).catch(() => { throw new Error('无法读取 Tailscale 设备列表，请确认本机已登录。'); });
   const peer = findPeer(map, target);
-  const {host, port} = parseStunEndpoint();
+  const endpoints = publishedStun(map);
+  const runtime = raw && optionalJson(path.join(stateDir, 'status.json'));
+  const learned = runtime?.ready && runtime.peers?.find(p => p.name === peer.Name.toLowerCase().replace(/\.$/, ''))?.learned;
+  const primary = endpoints.length && parseStunEndpoint(endpoints[0]);
   printReport({
     target: peer.Name ?? target,
     reportedIPv4: [...reportedIpv4(peer.Endpoints ?? [])],
-    stun: DEFAULT_UU_STUN,
-    probeOnTarget: `stunclient --protocol udp ${host} ${port}`,
-    next: '如果测到的映射 IPv4 不在上方列表中，且 UU 连不上，请在中转主机运行 sudo uurelay setstun。',
+    learnedIPv4: learned || [], stun: endpoints[0] ?? null, endpoints,
+    probeOnTarget: primary ? `stunclient --protocol udp ${primary.host} ${primary.port}` : null,
+    next: '如需自动维护整个 tailnet 的 UU STUN 节点，请在中转主机运行 sudo uurelay setstun --auto。',
   }, json, formatDoctorIp);
 }
 
 async function setStun(args, vault) {
-  const {'--stun': endpoint = DEFAULT_UU_STUN, '--tailnet': desired, '--json': json} = parseOptions(args,
-    {'--stun': true, '--tailnet': true, '--json': false});
-  parseStunEndpoint(endpoint);
+  const {'--stun': endpoint, '--auto': auto = false, '--tailnet': desired, '--json': json} = parseOptions(args,
+    {'--stun': true, '--auto': false, '--tailnet': true, '--json': false});
+  if (auto && endpoint) throw new Error('--auto 和 --stun 不能同时使用。');
+  if (endpoint) parseStunEndpoint(endpoint);
   const saved = readManagementCredential(vault);
   if (!saved) throw new Error('Tailscale OAuth 尚未配置，请先运行 sudo uurelay init，再重试 setstun。');
   const raw = optionalJson(configFile);
@@ -405,9 +409,27 @@ async function setStun(args, vault) {
   const tailnet = selectTailnet(status?.CurrentTailnet?.Name, desired, saved.tailnet);
   const credential = credentialFor(saved, tailnet);
   if (!credential) throw new Error('当前 tailnet 没有保存 OAuth 凭据，请先运行 sudo uurelay init。');
+  let endpoints = [endpoint];
+  if (!endpoint) {
+    if (status?.BackendState !== 'Running' || !status.CurrentTailnet?.Name) {
+      throw new Error('请先登录 Tailscale，再从当前 UU 租约选取 STUN 节点。');
+    }
+    if (!raw || raw.provider?.type !== 'slot' || !fs.existsSync(vault.file('lease'))) {
+      throw new Error('请先启动 UU 中转取得有效租约，或使用 --stun IPv4:PORT。');
+    }
+    const cached = vault.read('lease');
+    if (cached.providerKey !== resolveProvider(raw.provider, vault).fingerprint) {
+      throw new Error('当前账号与缓存租约不匹配，请刷新中转后重试。');
+    }
+    const runtime = optionalJson(path.join(stateDir, 'status.json'));
+    endpoints = await selectStun(cached.lease, runtime?.ready ? runtime.endpoint : undefined);
+    if (!endpoints.length) throw new Error('没有可用的 UU STUN 节点，保留原策略。');
+  }
   const token = await policyAccessToken(credential);
-  const result = await configureStun({token, tailnet, endpoint});
-  printReport({changed: result.changed, stun: endpoint, regionID: result.regionID}, json, formatStun);
+  const result = await configureStun({token, tailnet, endpoint: endpoints});
+  const report = {changed: result.changed, stun: endpoints[0], endpoints, regionID: result.regionID, auto};
+  vault.write('stun-auto', {enabled: auto, tailnet, regionID: result.regionID, endpoints});
+  printReport(report, json, formatStun);
 }
 
 async function main(args = process.argv.slice(2)) {

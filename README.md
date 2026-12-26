@@ -52,9 +52,24 @@ sudo uurelay doctor --quick
 
 选路沿用 Tailscale 的顺序：**直连 → 可用的 Peer Relay → DERP**。本节点发布的 UU 入口是连接本节点时的一条 Peer Relay 候选。如果同网还有其他合格的 Peer Relay，客户端会自行择优。刚连上时也可能先用 DERP 完成协商，再切到 UU。 [Tailscale Peer Relay](https://tailscale.com/docs/features/peer-relay)
 
-如果某台设备一直走 DERP，在中转 Linux 上运行 `uurelay doctor ip <主机名或 Tailscale IP>`，查看“上报的公网 IPv4”。在目标设备上，用 STUN 工具向 `61.174.14.99:2480` 发 UDP 探测。有 `stunclient` 时可运行 `stunclient --protocol udp 61.174.14.99 2480`。取结果中的映射 IPv4，忽略端口，再与上报列表比较。[stunclient 使用说明](https://github.com/jselbie/stunserver/blob/master/resources/stunclient.md)
+## 多出口网络与 UU STUN
 
-如果映射 IPv4 不在列表中且 UU 连不上，可显式运行 `sudo uurelay setstun`，将 STUN 节点加入整个 tailnet 的 `derpMap`。命令使用 `sudo uurelay init` 保存的 OAuth 凭据校验策略后做条件写入。缺少凭据时会提示先运行 `init`。它默认使用 `61.174.14.99:2480`，可用 `--stun IPv4:PORT` 指定别的服务器。配置下发后，重新运行带设备名的 `doctor ip`，再通过原生 Tailscale 探测确认实际选路。
+同一设备访问 UU 和其他 STUN 服务器时可能使用不同的公网 IPv4。先让中转服务取得 UU 租约，再在一台已配置 OAuth 的中转机上执行：
+
+```sh
+sudo uurelay setstun --auto
+sudo uurelay doctor --quick
+```
+
+这会更新整个 tailnet 的 `derpMap`。服务从当前 UU 租约的 `iceServers` 提取公网 IPv4 的 UDP STUN 地址，实测通过后最多发布 3 个节点，优先选与中转入口同 IP 的节点和不同 /24 的备用节点。已有单节点 `uu-stun` 区域可直接升级。自动维护默认关闭，建议每个 tailnet 只在一台中转机开启。
+
+自动模式在租约变化时及每 5 分钟探测一次。候选变化后约 1 分钟复测，连续两次得到相同的新列表才更新。所有节点无响应时保留原策略。后台写入前检查 tailnet、受管区域和原节点列表，并执行策略校验和 ETag 条件写入。手动改过区域时，可重新执行 `sudo uurelay setstun --auto` 接管。OAuth 或探测故障不阻塞 TURN 续租。
+
+在同一台机器运行 `sudo uurelay setstun` 会执行一次选点，`sudo uurelay setstun --stun IPv4:PORT` 会固定到指定节点。两条命令成功后都会关闭本机自动维护。
+
+中转服务默认从 Tailscale 的 NetMap 读取设备地址，并通过本地 LocalAPI 补充近期 CallMeMaybe 增量和活跃直连地址。仅处理符合 `peers` 和 `maxPeers` 限制的在线设备，每台最多补充 2 个公网 IPv4。临时地址有效期为 120 秒，匹配的中继会话持续转发时可续期。调试接口不可用时保留 NetMap 和手动 `extraIpv4` 规则。在配置文件中设置 `"discoverPeerEndpoints": false` 并重启服务可关闭动态补充。
+
+若仍走 DERP，在中转机运行 `sudo uurelay doctor ip <主机名或 Tailscale IP> --json`。查看上报地址 `reportedIPv4`、动态补充地址 `learnedIPv4` 和当前下发的 STUN 列表 `endpoints`。在目标设备运行 `probeOnTarget` 给出的 [stunclient 命令](https://github.com/jselbie/stunserver/blob/master/resources/stunclient.md)，对比映射 IPv4，再用 `tailscale ping` 核对实际选路。
 
 ## 日常操作
 
@@ -69,7 +84,8 @@ sudo uurelay doctor --quick
 | `uurelay doctor` | 检查本机配置、已发布的入口和逐设备 IPv4 许可 |
 | `uurelay doctor --probe` | 验证 UU 登录并测试独立临时 TURN 分配和许可 |
 | `uurelay doctor ip HOST_OR_IP` | 列出指定设备的 Tailscale 上报地址和手动 STUN 检查命令 |
-| `uurelay setstun` | 在 tailnet 策略中添加或更新 uurelay 的 STUN 节点 |
+| `uurelay setstun [--auto]` | 从 UU 租约探测并发布 STUN 节点，`--auto` 开启后台维护 |
+| `uurelay setstun --stun IPv4:PORT` | 固定 STUN 节点并关闭本机自动维护 |
 | `uurelay refresh` | 重新声明公网 IPv4 许可并发布入口。帐户没变时复用现有分配 |
 | `uurelay stop` | 停止服务并撤下本服务发布的入口 |
 | `uurelay start` | 启动服务。查询到 UU 入口后可以测试连接 |
